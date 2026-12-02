@@ -31,6 +31,14 @@ def require(condition, message):
         raise ValueError(message)
 
 
+def verify_expected_app_commit(actual, explicit=None):
+    expected = explicit if explicit is not None else os.environ.get("GITHUB_SHA")
+    require(isinstance(expected, str) and re.fullmatch(r"[0-9a-f]{40}", expected),
+            "The expected app commit must be a complete lowercase Git SHA.")
+    require(actual == expected, "Build the exact expected app commit.")
+    return expected
+
+
 def read_json(path):
     return json.loads(Path(path).read_text(encoding="utf-8-sig"))
 
@@ -423,6 +431,7 @@ def main():
     parser.add_argument("--project-root", type=Path, default=Path.cwd())
     parser.add_argument("--evidence", required=True, type=Path)
     parser.add_argument("--build", action="store_true", help="Prepare and compile the real app before verification.")
+    parser.add_argument("--expected-app-commit", help="Exact app commit for --build; defaults to GITHUB_SHA.")
     parser.add_argument("--package-dir", type=Path, help="Optionally package the entire verified Release directory.")
     parser.add_argument("--allow-generated-calendar-credentials", action="store_true",
                         help="Allow only the existing production calendar configuration step's tracked placeholder replacement.")
@@ -431,6 +440,7 @@ def main():
     evidence.mkdir(parents=True, exist_ok=True)
     try:
         require(os.name == "nt" and sys.version_info >= (3, 11), "Run on Windows with Python 3.11 or newer.")
+        require(args.expected_app_commit is None or args.build, "--expected-app-commit requires --build.")
         require(not (args.build and args.allow_generated_calendar_credentials),
                 "The clean integration build must not use the production credential exception.")
         require(os.environ.get("FLUTTER_ROOT"), "The production setup action must export FLUTTER_ROOT.")
@@ -438,8 +448,9 @@ def main():
         before = record_source(app, evidence, "before", pristine=args.build,
                                allow_calendar_config=args.allow_generated_calendar_credentials)
         sdk_before = sdk_identity(app, sdk, args.arch, evidence, "before")
+        expected_commit = None
         if args.build:
-            require(before["commit"] == os.environ.get("GITHUB_SHA"), "Build the exact workflow app commit.")
+            expected_commit = verify_expected_app_commit(before["commit"], args.expected_app_commit)
             try:
                 prepare_and_build(app, sdk, args.arch, evidence)
             finally:
@@ -456,6 +467,7 @@ def main():
         result = {"schemaVersion": 1, "passed": True, "architecture": args.arch,
                   "recordedAtUtc": datetime.now(timezone.utc).isoformat(),
                   "workflowRunId": os.environ.get("GITHUB_RUN_ID"), "workflowCommit": os.environ.get("GITHUB_SHA"),
+                  "workflowRepository": os.environ.get("GITHUB_REPOSITORY"), "expectedAppCommit": expected_commit,
                   "appCommit": after["commit"], "sdk": sdk_after, "bundle": bundle, "archive": package,
                   "sourceBefore": before, "sourceAfter": after, "appUiTested": False,
                   "sourceIdentityScope": ("Commit with separately generated production calendar configuration"
