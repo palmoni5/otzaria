@@ -1,6 +1,6 @@
 name: Setup Flutter
 description: >
-  Installs the verified palmoni5 Flutter SDK pin for the native runner architecture.
+  Installs the permanent combined Windows SDK or pinned framework checkout for other runners.
   SDK caches are isolated by revision and purpose; pull requests only restore caches.
 
 inputs:

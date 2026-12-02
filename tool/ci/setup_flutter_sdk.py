@@ -1,6 +1,7 @@
 """Install the pinned Flutter fork in an isolated, verified CI cache directory."""
 
 import argparse
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -14,6 +15,13 @@ REPOSITORY = "https://github.com/palmoni5/flutter.git"
 UPSTREAM_REPOSITORY = "https://github.com/flutter/flutter.git"
 OS_NAMES = {"Windows": "windows", "Linux": "linux", "macOS": "macos"}
 ARCH_NAMES = {"X64": "x64", "ARM64": "arm64"}
+
+
+def windows_native():
+    spec = importlib.util.spec_from_file_location("otzaria_windows_sdk", Path(__file__).with_name("windows_sdk.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def read_json(path):
@@ -50,6 +58,11 @@ def plan_install(manifest, cache, suffix, environment):
         raise ValueError(f"{variable} is required for an isolated SDK installation.")
     key = f"otzaria-flutter-v1-{system}-{arch}-{manifest['revision']}-{suffix}"
     directory = Path(parent).resolve() / "otzaria-flutter-sdk" / key
+    if system == "windows":
+        native = windows_native().load_contract(manifest)["architectures"][arch]
+        sha = native["sdkArchive"]["sha256"]
+        key = f"otzaria-flutter-v2-windows-{arch}-{manifest['revision']}-{sha}-{suffix}"
+        directory = Path(parent).resolve() / "otzaria-flutter-sdk" / f"win-{arch}-{sha[:16]}-{suffix}"
     pub_cache = environment.get("PUB_CACHE")
     if not pub_cache:
         pub_cache = (str(Path(environment["LOCALAPPDATA"]) / "Pub/Cache") if system == "windows"
@@ -156,10 +169,12 @@ def bootstrap_sdk(plan, environment):
 
 
 def install(plan, environment, bootstrap=bootstrap_sdk):
-    marker, record = prepare_sources(plan)
+    native = windows_native() if plan["os"] == "windows" else None
+    marker, record = native.prepare(plan) if native else prepare_sources(plan)
     child_env = {**environment, "CI": "true", "FLUTTER_ROOT": plan["sdk_path"], "PUB_CACHE": plan["pub_cache_path"]}
     if plan["os"] == "windows":
         child_env["FLUTTER_HOST_ARCH"] = plan["arch"]
+        child_env.update(FLUTTER_WINDOWS="true", FLUTTER_WINDOWING="false")
     version, dart_version = bootstrap(plan, child_env)
     manifest = plan["manifest"]
     if version.get("frameworkRevision") != manifest["revision"] or version.get("engineRevision") != manifest["engineRevision"]:
@@ -170,15 +185,24 @@ def install(plan, environment, bootstrap=bootstrap_sdk):
     if not re.search(rf"\b{plan['os']}_{plan['arch']}\b", dart_version):
         raise ValueError(f"Expected native Dart {plan['os']}_{plan['arch']}; got {dart_version.strip()}")
     require_clean_source(Path(plan["sdk_path"]), manifest, require_head=True)
+    if native:
+        if version.get("dartSdkVersion") != manifest["dartSdkVersion"] or Path(version.get("flutterRoot", "")).resolve() != Path(plan["sdk_path"]):
+            raise ValueError("The running Windows SDK root or Dart version differs from the selected archive.")
+        record["native"] = native.verify(Path(plan["sdk_path"]), plan["arch"], runtime=False)
     record["state"] = "ready"
     marker.write_text(json.dumps(record) + "\n", encoding="utf-8")
-    return {
+    values = {
         "FLUTTER_ROOT": plan["sdk_path"],
         "PUB_CACHE": plan["pub_cache_path"],
         "OTZARIA_FLUTTER_VERSION": actual_version,
         "OTZARIA_FLUTTER_REVISION": manifest["revision"],
         "OTZARIA_FLUTTER_ENGINE_REVISION": manifest["engineRevision"],
     }
+    if native:
+        values.update(FLUTTER_HOST_ARCH=plan["arch"], FLUTTER_WINDOWS="true", FLUTTER_WINDOWING="false",
+                      OTZARIA_CUSTOM_ENGINE_SOURCE=record["native"]["customEngineSourceCommit"],
+                      OTZARIA_CUSTOM_ENGINE_DLL_SHA256=record["native"]["engineDllSha256"])
+    return values
 
 
 def append_values(path, values):

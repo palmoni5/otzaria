@@ -36,6 +36,7 @@ class FlutterSdkTests(unittest.TestCase):
             "schemaVersion": 1, "status": "verified", "repository": sdk.REPOSITORY,
             "baseVersion": "3.50.1", "baseRevision": self.base,
             "revision": self.revision, "engineRevision": "4" * 40,
+            "dartSdkVersion": "3.14.0",
         }
         self.environment = {
             **os.environ, "RUNNER_OS": "Linux", "RUNNER_ARCH": "X64",
@@ -66,6 +67,7 @@ class FlutterSdkTests(unittest.TestCase):
         return {
             "frameworkRevision": self.revision, "engineRevision": "4" * 40,
             "frameworkVersion": "3.50.2-0.0.pre.1",
+            "dartSdkVersion": "3.14.0", "flutterRoot": plan["sdk_path"],
         }, f"Dart SDK version: 3.14.0 (stable) on {plan['os']}_{plan['arch']}"
 
     def install(self):
@@ -137,12 +139,20 @@ class FlutterSdkTests(unittest.TestCase):
 
     def test_windows_arm64_bootstrap_forces_native_dart_even_with_emulated_python(self):
         environment = {**self.environment, "RUNNER_OS": "Windows", "RUNNER_ARCH": "ARM64", "PROCESSOR_ARCHITECTURE": "AMD64"}
-        plan = sdk.plan_install(self.manifest, "true", "framework", environment)
-        sdk.install(plan, environment, bootstrap=self.bootstrap)
+        native = mock.Mock()
+        native.load_contract.return_value = {"architectures": {"arm64": {"sdkArchive": {"sha256": "7" * 64}}}}
+        native.prepare.side_effect = sdk.prepare_sources
+        native.verify.return_value = {"customEngineSourceCommit": "8" * 40, "engineDllSha256": "9" * 64}
+        with mock.patch.object(sdk, "windows_native", return_value=native):
+            plan = sdk.plan_install(self.manifest, "true", "framework", environment)
+            result = sdk.install(plan, environment, bootstrap=self.bootstrap)
         self.assertEqual(self.bootstrap_calls[-1][1]["FLUTTER_HOST_ARCH"], "arm64")
-        checkout = Path(plan["sdk_path"])
-        for key, value in (("core.symlinks", "false"), ("core.autocrlf", "false"), ("core.eol", "lf")):
-            self.assertEqual(sdk.git(checkout, "config", "--local", "--get", key).stdout.strip(), value)
+        native.prepare.assert_called_once_with(plan)
+        native.verify.assert_called_once_with(Path(plan["sdk_path"]), "arm64", runtime=False)
+        self.assertEqual(result["FLUTTER_HOST_ARCH"], "arm64")
+        self.assertEqual(result["FLUTTER_WINDOWING"], "false")
+        self.assertIn("7" * 64, plan["sdk_cache_key"])
+        self.assertLess(len(Path(plan["sdk_path"]).parent.name), 60)
 
     def test_bootstrap_revision_mismatch_is_rejected(self):
         def wrong_revision(plan, environment):

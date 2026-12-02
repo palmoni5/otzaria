@@ -450,7 +450,7 @@ jobs:
           # מפתח נפרד: ה-SDK כאן נשמר עם ה-DLL המתוקן ואסור שיגיע ל-jobs אחרים.
           cache-suffix: patched-engine
 
-      - name: Install patched Flutter Windows engine
+      - name: Verify permanent Flutter Windows engine
         uses: ./.github/actions/patched-flutter-engine
         with:
           arch: x64
@@ -645,6 +645,12 @@ jobs:
           if ($bundledSha -ne $env:PATCHED_FLUTTER_DLL_SHA256) {
             throw "Bundled flutter_windows.dll ($bundledSha) is not the patched engine ($env:PATCHED_FLUTTER_DLL_SHA256)"
           }
+
+      - name: Verify permanent SDK and complete Windows x64 bundle
+        shell: pwsh
+        run: |
+          python tool/ci/validate_otzaria_windows_release.py --arch x64 --project-root . --evidence "$env:RUNNER_TEMP/otzaria-release-verification-x64" --allow-generated-calendar-credentials
+          if ($LASTEXITCODE -ne 0) { throw 'Permanent Windows release verification failed.' }
 
       # המעדכן העצמאי נכנס לתיקיית הבנייה לפני האריזה, ולכן הוא נארז ל-ZIP,
       # למתקין ולמניפסט קובצי ההתקנה בלי שינוי ב-otzaria.iss.
@@ -978,14 +984,14 @@ jobs:
 
       # ה-bootstrap מאמת Dart נייטיבי ל-arm64: היעד נקבע לפי Abi.current(),
       # ולכן SDK של x64 באמולציה יבנה x64 גם על ראנר ARM.
-      - name: Set up Flutter (arm64, from git)
+      - name: Set up permanent Flutter SDK (arm64)
         uses: ./.github/actions/setup-flutter
         with:
           flutter-version: 3.50.1
           cache-suffix: patched-engine
           cache: false
 
-      - name: Install patched Flutter Windows engine
+      - name: Verify permanent Flutter Windows engine
         uses: ./.github/actions/patched-flutter-engine
         with:
           arch: arm64
@@ -1053,17 +1059,14 @@ jobs:
       - name: Bundle VC++ Redistributable runtime DLLs (app-local, ARM64)
         shell: pwsh
         run: |
-          # מקביל לשלב ה-x64, בהבדל אחד: אין redist ציבורי מוצמד ל-ARM64 עם
-          # SHA ידוע, ואין שם גרסה ידועה-כפגומה להתגונן מפניה (באג 14.36 היה
-          # x64). לכן מעתיקים את ה-DLLs הנייטיביים של רץ ה-ARM מ-System32 —
-          # תמיד עדכניים ב-runner image — ורושמים את גרסאותיהם ללוג.
+          # System32 includes the x64-only FH4 runtime; do not bundle it with ARM64.
           $ErrorActionPreference = 'Stop'
           $destDir = "installer\vcredist\arm64"
           New-Item -ItemType Directory -Path $destDir -Force | Out-Null
           $dlls = @(
             'msvcp140.dll', 'msvcp140_1.dll', 'msvcp140_2.dll',
             'msvcp140_atomic_wait.dll', 'msvcp140_codecvt_ids.dll',
-            'vcruntime140.dll', 'vcruntime140_1.dll', 'vcruntime140_threads.dll',
+            'vcruntime140.dll', 'vcruntime140_threads.dll',
             'concrt140.dll', 'vccorlib140.dll'
           )
           $copied = 0
@@ -1099,6 +1102,12 @@ jobs:
           if (-not (Test-Path 'build\windows\arm64\runner\Release\otzaria.exe')) {
             throw 'Expected an arm64 build output — the tool built a different architecture'
           }
+
+      - name: Verify permanent SDK and complete Windows arm64 bundle
+        shell: pwsh
+        run: |
+          python tool/ci/validate_otzaria_windows_release.py --arch arm64 --project-root . --evidence "$env:RUNNER_TEMP/otzaria-release-verification-arm64" --allow-generated-calendar-credentials
+          if ($LASTEXITCODE -ne 0) { throw 'Permanent Windows release verification failed.' }
 
       # ראה ההסבר בשלב המקביל ב-build_windows.
       - name: Build differential updater helper (ARM64)
