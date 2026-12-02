@@ -276,10 +276,9 @@ jobs:
 
       # fetch_prebuilt_library_index.sh קורא את סכמת המנוע מ-package_config.json.
       - name: Set up Flutter
-        uses: subosito/flutter-action@v2
+        uses: ./.github/actions/setup-flutter
         with:
-          channel: stable
-          flutter-version: 3.47.9
+          flutter-version: 3.50.1
           cache: true
 
       - name: Download library assets
@@ -444,13 +443,12 @@ jobs:
           ref: ${{ needs.bump_version.outputs.sha }}
 
       - name: Set up Flutter
-        uses: subosito/flutter-action@v2
+        uses: ./.github/actions/setup-flutter
         with:
-          channel: stable
-          flutter-version: 3.47.9
+          flutter-version: 3.50.1
           cache: true
           # מפתח נפרד: ה-SDK כאן נשמר עם ה-DLL המתוקן ואסור שיגיע ל-jobs אחרים.
-          cache-key: 'flutter-:os:-:channel:-:version:-:arch:-:hash:-patched-engine'
+          cache-suffix: patched-engine
 
       - name: Install patched Flutter Windows engine
         uses: ./.github/actions/patched-flutter-engine
@@ -978,22 +976,14 @@ jobs:
         with:
           ref: ${{ needs.bump_version.outputs.sha }}
 
-      # אין חבילת SDK רשמית של Flutter ל-Windows-ARM במניפסט של flutter-action —
-      # מתקינים מ-git באותו תג, כמו בלינוקס-ARM. ה-bootstrap מוריד Dart SDK
-      # נייטיבי ל-arm64, וזה קריטי: הכלי קובע את ארכיטקטורת היעד לפי
-      # Abi.current() של תהליך ה-Dart, כך ש-SDK של x64 באמולציה בונה x64.
+      # ה-bootstrap מאמת Dart נייטיבי ל-arm64: היעד נקבע לפי Abi.current(),
+      # ולכן SDK של x64 באמולציה יבנה x64 גם על ראנר ARM.
       - name: Set up Flutter (arm64, from git)
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          git clone --depth 1 --branch 3.47.9 https://github.com/flutter/flutter.git "$env:RUNNER_TEMP\flutter"
-          "$env:RUNNER_TEMP\flutter\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
-          & "$env:RUNNER_TEMP\flutter\bin\flutter.bat" --version
-          $dartVersion = & "$env:RUNNER_TEMP\flutter\bin\cache\dart-sdk\bin\dart.exe" --version 2>&1
-          Write-Host "Dart: $dartVersion"
-          if ("$dartVersion" -notmatch 'arm64') {
-            throw "Expected a native arm64 Dart SDK — got: $dartVersion"
-          }
+        uses: ./.github/actions/setup-flutter
+        with:
+          flutter-version: 3.50.1
+          cache-suffix: patched-engine
+          cache: false
 
       - name: Install patched Flutter Windows engine
         uses: ./.github/actions/patched-flutter-engine
@@ -1382,7 +1372,6 @@ jobs:
         run: |
           set -e
           apt-get update -y
-          # jq נדרש ע"י flutter-action (setup.sh)
           apt-get install -y ca-certificates curl git unzip zip xz-utils zstd jq
           # בקונטיינר בעלי הקבצים שונים ממשתמש ה-git (checkout וגם Flutter SDK) —
           # בלי wildcard כל פקודת git (כולל flutter עצמו) נופלת על dubious ownership.
@@ -1395,25 +1384,18 @@ jobs:
 
       - name: Set up Flutter
         if: matrix.arch != 'aarch64'
-        uses: subosito/flutter-action@v2
+        uses: ./.github/actions/setup-flutter
         with:
-          channel: stable
-          flutter-version: 3.47.9
+          flutter-version: 3.50.1
           cache: true
 
-      # אין חבילת SDK רשמית של Flutter ללינוקס-ARM (המניפסט של flutter-action
-      # מכיל רק x64) — מתקינים מ-git באותו תג; ה-Dart SDK ל-arm64 יורד אוטומטית.
+      # אותו מקור SDK מוצמד; ה-bootstrap מוריד ומאמת Dart נייטיבי ל-arm64.
       - name: Set up Flutter (aarch64, from git)
         if: matrix.arch == 'aarch64'
-        shell: bash
-        run: |
-          set -euo pipefail
-          git clone --depth 1 --branch 3.47.9 https://github.com/flutter/flutter.git /opt/flutter
-          echo "/opt/flutter/bin" >> "$GITHUB_PATH"
-          # flutter-action מוסיף את bin של מטמון pub ל-PATH; במסלול ה-git זה עלינו —
-          # בלעדיו flutter_distributor מותקן אך לא נמצא בהרצה.
-          echo "${PUB_CACHE:-$HOME/.pub-cache}/bin" >> "$GITHUB_PATH"
-          /opt/flutter/bin/flutter --version
+        uses: ./.github/actions/setup-flutter
+        with:
+          flutter-version: 3.50.1
+          cache: false
 
       - name: Create Google Calendar Credentials
         shell: bash
@@ -2294,7 +2276,7 @@ jobs:
       - name: Set up Flutter
         uses: ./.github/actions/setup-flutter
         with:
-          flutter-version: 3.47.9
+          flutter-version: 3.50.1
 
       - name: Install Rust (stable)
         uses: dtolnay/rust-toolchain@stable
@@ -2675,10 +2657,9 @@ jobs:
 
 
       - name: Set up Flutter
-        uses: subosito/flutter-action@v2
+        uses: ./.github/actions/setup-flutter
         with:
-          channel: stable
-          flutter-version: 3.47.9
+          flutter-version: 3.50.1
           # ב-macOS ה-cache (~2.5GB) כמעט לא נמצא בין ריצות, ושמירתו איטית מהתקנה.
           cache: false
 
@@ -3335,10 +3316,9 @@ jobs:
           merge-multiple: true
 
       - name: Set up Flutter
-        uses: subosito/flutter-action@v2
+        uses: ./.github/actions/setup-flutter
         with:
-          channel: stable
-          flutter-version: 3.47.9
+          flutter-version: 3.50.1
           cache: true
 
       - name: Publish differential update packages
@@ -3415,10 +3395,9 @@ jobs:
           merge-multiple: true
 
       - name: Set up Flutter
-        uses: subosito/flutter-action@v2
+        uses: ./.github/actions/setup-flutter
         with:
-          channel: stable
-          flutter-version: 3.47.9
+          flutter-version: 3.50.1
           cache: true
 
       - name: Publish differential update packages (Linux)
@@ -3493,10 +3472,9 @@ jobs:
           path: release-files
 
       - name: Set up Flutter
-        uses: subosito/flutter-action@v2
+        uses: ./.github/actions/setup-flutter
         with:
-          channel: stable
-          flutter-version: 3.47.9
+          flutter-version: 3.50.1
           cache: true
 
       - name: Publish differential update packages (macOS)
@@ -3608,7 +3586,7 @@ jobs:
       - name: Set up Flutter for the release manifest
         uses: ./.github/actions/setup-flutter
         with:
-          flutter-version: 3.47.9
+          flutter-version: 3.50.1
 
       # כל job שבנה נכסי שחרור חייב רשומה. חסר או גודל שגוי מפילים כאן, לפני
       # הפרסום; "Re-run failed jobs" מעלה מחדש עם clobber.

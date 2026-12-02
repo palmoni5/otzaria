@@ -1,0 +1,247 @@
+name: Flutter 3.50 migration validation
+
+on:
+  push:
+    branches: ['upgrade/flutter-3.50.1-*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: flutter-350-validation-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  focused:
+    name: Framework and app / ${{ matrix.platform }} ${{ matrix.arch }}
+    if: >-
+      github.repository == 'palmoni5/otzaria' &&
+      startsWith(github.ref, 'refs/heads/upgrade/flutter-3.50.1-')
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux
+            arch: x64
+            runner: ubuntu-24.04
+            rust_host: x86_64-unknown-linux-gnu
+          - platform: windows
+            arch: x64
+            runner: windows-2025
+            rust_host: x86_64-pc-windows-msvc
+          - platform: windows
+            arch: arm64
+            runner: windows-11-arm
+            rust_host: aarch64-pc-windows-msvc
+          - platform: macos
+            arch: arm64
+            runner: macos-15
+            rust_host: aarch64-apple-darwin
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      CI: 'true'
+      BOT: 'true'
+      FLUTTER_SUPPRESS_ANALYTICS: 'true'
+      DART_SUPPRESS_ANALYTICS: 'true'
+      CARGO_BUILD_JOBS: '2'
+      # The test bootstrap must fail if its real native search engine cannot load.
+      OTZARIA_REQUIRE_SEARCH_ENGINE: '1'
+      GH_TOKEN: ${{ github.token }}
+
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Prepare evidence and require the native runner architecture
+        run: |
+          New-Item -ItemType Directory -Force validation-results | Out-Null
+          $actual = [Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().ToLowerInvariant()
+          if ($actual -cne '${{ matrix.arch }}') { throw "Expected ${{ matrix.arch }} host, got $actual" }
+          git config core.longpaths true
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ('${{ matrix.platform }}' -eq 'windows') {
+            # Pub clones Git dependencies into separate repositories in its cache.
+            git config --global core.longpaths true
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          git rev-parse HEAD | Set-Content validation-results/app-commit.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item .github/otzaria-sdk.json validation-results/sdk-pin.json
+          Copy-Item pubspec.lock validation-results/pubspec.lock
+
+      - name: Install Linux native asset dependencies
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev
+          pkg-config --modversion gtk+-3.0
+          clang --version
+
+      - name: Install the pinned native Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.99.0-${{ matrix.rust_host }}
+          targets: ${{ matrix.rust_host }}
+
+      - name: Require Rust 1.99.0 for the native host
+        run: |
+          rustup set default-host '${{ matrix.rust_host }}'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          rustup default '1.99.0-${{ matrix.rust_host }}'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $version = (& rustc --version --verbose 2>&1 | Out-String)
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $version | Set-Content validation-results/rust.txt
+          if ($version -notmatch '(?m)^release: 1\.99\.0\s*$' -or
+              $version -notmatch '(?m)^host: ${{ matrix.rust_host }}\s*$') {
+            throw "The native Rust toolchain differs from the requested version or architecture: $version"
+          }
+
+      - name: Install the verified Flutter SDK without caches
+        id: flutter
+        uses: ./.github/actions/setup-flutter
+        with:
+          flutter-version: 3.50.1
+          cache: false
+
+      - name: Record the running SDK and require native Dart
+        run: |
+          flutter --version --machine | Set-Content validation-results/flutter.json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $dartVersion = (& dart --version 2>&1 | Out-String)
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $dartVersion | Set-Content validation-results/dart.txt
+          if ($dartVersion -notmatch '\b${{ matrix.platform }}_${{ matrix.arch }}\b') {
+            throw "Expected native ${{ matrix.platform }}_${{ matrix.arch }} Dart: $dartVersion"
+          }
+
+      - name: Resolve exactly the committed package lock
+        id: dependencies
+        run: |
+          flutter pub get --enforce-lockfile 2>&1 | Tee-Object validation-results/pub-get.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git diff --exit-code -- pubspec.yaml pubspec.lock
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Analyze the full app on Linux
+        if: ${{ !cancelled() && matrix.platform == 'linux' && steps.dependencies.outcome == 'success' }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          flutter analyze --no-pub 2>&1 | Tee-Object validation-results/analyze.log
+          $status = $LASTEXITCODE
+          $status | Set-Content validation-results/analyze-exit-code.txt
+          exit $status
+
+      # Keep both suites independent: a failed assertion must not hide the other result.
+      # These are Flutter widget/unit tests using the official host tester engine;
+      # they do not install or validate the separate custom Windows release DLL.
+      - name: Run all multiview regression tests
+        if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          flutter test --no-pub --concurrency=2 --reporter expanded `
+            --file-reporter json:validation-results/multiview.jsonl `
+            test/core/windowing/multiview 2>&1 | Tee-Object validation-results/multiview.log
+          $status = $LASTEXITCODE
+          $status | Set-Content validation-results/multiview-exit-code.txt
+          exit $status
+
+      - name: Run the ten selection regression files
+        if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          $files = @(
+            'test/widgets/smart_text/selection_fill_text_test.dart'
+            'test/widgets/smart_text/widget_span_paragraph_selection_test.dart'
+            'test/widgets/smart_text/selection_hard_break_regression_test.dart'
+            'test/widgets/smart_text/exact_line_height_test.dart'
+            'test/widgets/text/rtl_selection_shortcuts_test.dart'
+            'test/widgets/text/selection_copy_shortcuts_test.dart'
+            'test/widgets/app_selection_area_test.dart'
+            'test/text_book/view/selection/selected_text_copy_test.dart'
+            'test/text_book/view/selection/selection_drag_across_paragraphs_test.dart'
+            'test/text_book/view/selection/selection_upward_across_anchor_test.dart'
+          )
+          flutter test --no-pub --concurrency=2 --reporter expanded `
+            --file-reporter json:validation-results/selection.jsonl @files `
+            2>&1 | Tee-Object validation-results/selection.log
+          $status = $LASTEXITCODE
+          $status | Set-Content validation-results/selection-exit-code.txt
+          exit $status
+
+      - name: Verify complete JSON results and summarize all gates
+        if: always()
+        run: |
+          New-Item -ItemType Directory -Force validation-results | Out-Null
+          $suites = @()
+          foreach ($spec in @(@{ name = 'multiview'; minimum = 184 }, @{ name = 'selection'; minimum = 147 })) {
+            $result = [ordered]@{ name = $spec.name; minimumTests = $spec.minimum; complete = $false; passed = $false }
+            try {
+              $events = @(Get-Content "validation-results/$($spec.name).jsonl" | ForEach-Object { $_ | ConvertFrom-Json })
+              $status = [int](Get-Content "validation-results/$($spec.name)-exit-code.txt")
+              $done = @($events | Where-Object type -eq 'done')
+              $tests = @($events | Where-Object { $_.type -eq 'testDone' -and -not $_.hidden })
+              $failed = @($tests | Where-Object result -ne 'success')
+              $skipped = @($tests | Where-Object skipped -eq $true)
+              $errors = @($events | Where-Object type -eq 'error')
+              $result.exitCode = $status
+              $result.completedTests = $tests.Count
+              $result.failedTests = $failed.Count
+              $result.skippedTests = $skipped.Count
+              $result.errorEvents = $errors.Count
+              $result.complete = $done.Count -eq 1 -and $events[-1].type -eq 'done'
+              $result.passed = $result.complete -and $done[0].success -eq $true -and $status -eq 0 -and
+                $tests.Count -ge $spec.minimum -and $failed.Count -eq 0 -and $skipped.Count -eq 0 -and $errors.Count -eq 0
+            } catch {
+              $result.error = $_.Exception.Message
+            }
+            $suites += $result
+          }
+          $analyzeRequired = '${{ matrix.platform }}' -eq 'linux'
+          $analyzeExit = if (Test-Path validation-results/analyze-exit-code.txt) {
+            [int](Get-Content validation-results/analyze-exit-code.txt)
+          } else { $null }
+          $passed = @($suites | Where-Object { -not $_.passed }).Count -eq 0 -and
+            (-not $analyzeRequired -or $analyzeExit -eq 0)
+          $report = [ordered]@{
+            schemaVersion = 1
+            repository = $env:GITHUB_REPOSITORY
+            commit = $env:GITHUB_SHA
+            workflowRun = "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"
+            platform = '${{ matrix.platform }}'
+            architecture = '${{ matrix.arch }}'
+            runnerImage = $env:ImageVersion
+            frameworkRevision = $env:OTZARIA_FLUTTER_REVISION
+            engineRevision = $env:OTZARIA_FLUTTER_ENGINE_REVISION
+            analyzeRequired = $analyzeRequired
+            analyzeExitCode = $analyzeExit
+            suites = $suites
+            allGatesPassed = $passed
+            scope = 'Flutter widget/unit tests with native package assets; no native Windows window or custom engine DLL validation'
+          }
+          $report | ConvertTo-Json -Depth 8 | Set-Content validation-results/summary.json
+          @(
+            '### Flutter 3.50 migration validation'
+            ''
+            "Platform: ${{ matrix.platform }} ${{ matrix.arch }}. All gates passed: **$passed**."
+            ''
+            'The two JSON event logs and native build output are attached to this job.'
+            'This job validates the app against the pinned framework; custom Windows DLL validation is separate.'
+          ) | Add-Content $env:GITHUB_STEP_SUMMARY
+          if (-not $passed) { throw 'A required suite or analyzer did not finish successfully; inspect summary.json and the raw logs.' }
+
+      - name: Preserve identity, complete results and failures
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: flutter-350-validation-${{ matrix.platform }}-${{ matrix.arch }}
+          path: validation-results/
+          if-no-files-found: error
+          retention-days: 14
